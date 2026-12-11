@@ -16,6 +16,7 @@ server-sentry/
 │   ├── auto-update.sh         # Automated daily stack updater (prefers official stable releases)
 │   ├── notify-telegram.sh     # Telegram notification dispatcher with [SERVER_NAME] header
 │   ├── janitor.sh             # Autonomous maintenance & safe cleanup routine (silent at night)
+│   ├── host-cleanup.sh        # Host caches, temp files, IDE servers, dangling volumes (called by janitor)
 │   ├── audit-healthchecks.sh  # Real-time container healthcheck & protection audit
 │   ├── populate-kuma.py       # Dynamic auto-discovery & monitor populator for Uptime Kuma
 │   └── kuma-telegram.js       # Custom Uptime Kuma Telegram notification provider
@@ -149,10 +150,31 @@ sudo ./scripts/populate-kuma.py
 
 **Safety Guarantees:**
 * Prunes stopped containers, dangling images, and build cache older than 72h.
-* **NEVER** prunes persistent data volumes (protects MongoDB, PostgreSQL, Redis, etc.).
+* **NEVER** removes a volume that any container (running or stopped) still uses.
+* Cleans host caches and orphans through [`scripts/host-cleanup.sh`](scripts/host-cleanup.sh) (see below).
 * Vacuums archived systemd logs (`journalctl`) retaining the last 7 days / 200MB.
 * **Nighttime Silent Delivery:** Regular successful reports are sent with `disable_notification=true` (silent delivery without phone vibration or ringtone).
 * **Emergency Alert Mode:** If disk usage exceeds the threshold or an unhealthy container is detected, alerts switch to audible notifications.
+
+### Host cache & orphan cleanup (`host-cleanup.sh`)
+
+Called by the Janitor every night. Paths that a running process uses (cwd, executable or command line) are never removed.
+
+| What | Rule |
+| :--- | :--- |
+| `~/.npm/_cacache` | npm download cache, removed every night |
+| `~/.npm/_npx/*` | npx packages with no file read for 14 days |
+| `~/.cache/pip` | pip download cache, removed every night |
+| `/tmp/claude-*/<project>/<session>`, `/tmp/remotion-webpack-bundle-*` | Untouched for 7 days |
+| `~/.vscode-server`, `~/.antigravity-ide-server`, `~/.antigravity-server`, `~/.cursor-server`, `~/.windsurf-server` | Whole dir removed when untouched for 21 days; otherwise old server versions removed, keeping the newest 2 |
+| Dangling Docker volumes | Recorded the first night seen (`state/dangling-volumes.tsv`). Still dangling after 14 days: backed up to `~/backups/server-sentry/volumes/<volume>-<date>.tar.gz`, then removed. Backups are kept 30 days. |
+
+Preview without removing anything:
+```bash
+./scripts/host-cleanup.sh --dry-run
+```
+
+Optional `.env` overrides: `CLEANUP_TMP_DAYS` (7), `CLEANUP_NPX_DAYS` (14), `CLEANUP_IDE_STALE_DAYS` (21), `CLEANUP_IDE_KEEP_VERSIONS` (2), `CLEANUP_VOLUME_GRACE_DAYS` (14), `CLEANUP_VOLUME_BACKUP_KEEP_DAYS` (30), `CLEANUP_VOLUME_BACKUP_DIR`.
 
 ---
 

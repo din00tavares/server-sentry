@@ -2,10 +2,13 @@
 # ==============================================================================
 # SERVER-SENTRY: Autonomous Maintenance & Safe Cleaner (Janitor)
 # ==============================================================================
-# 1. Runs safe Docker pruning (never touches persistent database volumes).
-# 2. Vacuums systemd journal logs to prevent disk saturation.
-# 3. Measures freed disk space and container health metrics.
-# 4. Dispatches a formatted report with [SERVER_NAME] to Telegram (silent at night).
+# 1. Runs safe Docker pruning (images, stopped containers, build cache).
+# 2. Cleans host caches and orphans via host-cleanup.sh (npm/pip caches, old
+#    temp files, unused IDE servers, dangling volumes after a grace period
+#    and a backup).
+# 3. Vacuums systemd journal logs to prevent disk saturation.
+# 4. Measures freed disk space and container health metrics.
+# 5. Dispatches a formatted report with [SERVER_NAME] to Telegram (silent at night).
 # ==============================================================================
 
 set -euo pipefail
@@ -86,6 +89,13 @@ docker image prune -af --filter "until=${PRUNE_UNTIL}" < /dev/null || true
 echo "[3/3] Removing outdated Docker build cache..."
 docker builder prune -af --filter "until=${PRUNE_UNTIL}" < /dev/null || true
 
+# 2b. Host caches, old temp files, unused IDE servers, dangling volumes
+HOST_CLEANUP_SUMMARY="$(mktemp)"
+if [[ -x "${SCRIPT_DIR}/host-cleanup.sh" ]]; then
+  echo "[Host] Cleaning host caches, temp files, IDE servers and dangling volumes..."
+  "${SCRIPT_DIR}/host-cleanup.sh" --summary-file "${HOST_CLEANUP_SUMMARY}" < /dev/null || echo "[Host] host-cleanup.sh failed, continuing"
+fi
+
 # 3. Compact system journal logs if journalctl exists
 if command -v journalctl &>/dev/null; then
   echo "[System] Vacuuming journalctl logs (retaining last 7 days / 200MB)..."
@@ -124,7 +134,17 @@ UNHEALTHY_CONTAINERS=$(docker ps --filter "health=unhealthy" -q | wc -l | tr -d 
 # 6. Current RAM usage
 RAM_USED_PERCENT=$(free | awk '/Mem:/ {printf "%.0f", $3/$2 * 100}')
 
-# 7. Construct report message
+# 7. Host cleanup lines for the report
+HOST_CLEANUP_LINES=""
+if [[ -s "${HOST_CLEANUP_SUMMARY}" ]]; then
+  while IFS= read -r line; do
+    HOST_CLEANUP_LINES="${HOST_CLEANUP_LINES}
+• ${line}"
+  done < "${HOST_CLEANUP_SUMMARY}"
+fi
+rm -f "${HOST_CLEANUP_SUMMARY}"
+
+# 8. Construct report message
 STATUS_EMOJI="✅"
 if [[ "${DISK_PERCENT}" -ge "${DISK_ALERT_THRESHOLD}" ]] || [[ "${UNHEALTHY_CONTAINERS}" -gt 0 ]]; then
   STATUS_EMOJI="⚠️"
@@ -134,7 +154,7 @@ REPORT_MSG="<b>${STATUS_EMOJI} Daily Maintenance & Health Report</b>
 
 🧹 <b>Cleanup Completed:</b>
 • Reclaimed disk space: <b>${FREED_HUMAN}</b>
-• Retention applied: images and cache > ${PRUNE_UNTIL}
+• Retention applied: images and cache > ${PRUNE_UNTIL}${HOST_CLEANUP_LINES}
 
 📊 <b>Resource Status:</b>
 • Disk: <b>${DISK_PERCENT}% used</b> (${DISK_AVAIL_HUMAN} free of ${DISK_TOTAL_HUMAN})

@@ -22,3 +22,6 @@ Thumbs.db
 .vscode/
 *.swp
 *~
+
+# Host cleanup state (dangling volume first-seen dates)
+state/
